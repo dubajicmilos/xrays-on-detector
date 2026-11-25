@@ -543,6 +543,34 @@ def test_cif_reader():
     check("a site split about the axis keeps its three copies",
           copies("O1 O 0.34000 0.66700 0.10000 0.3333") == 3)
 
+    # The same rounded coordinates can describe one special position or three
+    # close split positions. Their declared multiplicity distinguishes them.
+    for tag in ("_atom_site_symmetry_multiplicity", "_atom_site_site_symmetry_multiplicity"):
+        header = p3 + tag + "\n"
+        row = "Br1 Br 0.333 0.667 0.125 0.5 "
+        for value in ("1", "?", "."):
+            assert len(sc.parse_cif(header + row + value).atoms) == 1
+
+        split = sc.parse_cif(header + row + "3").atoms
+        sites = sorted((round(a.x, 12), round(a.y, 12), a.z, a.occ) for a in split)
+        assert sites == [(0.333, 0.666, 0.125, 0.5), (0.333, 0.667, 0.125, 0.5),
+                         (0.334, 0.667, 0.125, 0.5)]
+
+        # Some older files use the legacy tag for the site-symmetry order.
+        # A general P3 site has order 1 and three distinct positions.
+        general = "Br1 Br 0.13 0.24 0.125 0.5 1"
+        if tag == "_atom_site_symmetry_multiplicity":
+            assert len(sc.parse_cif(header + general).atoms) == 3
+            inconsistent = "Br1 Br 0 0 0.125 0.5 2"
+        else:
+            inconsistent = general
+        try:
+            sc.parse_cif(header + inconsistent)
+        except sc.CifError as exc:
+            assert "multiplicity" in str(exc).lower()
+        else:
+            raise AssertionError(f"inconsistent {tag} accepted")
+
 
 def test_xray_table():
     """The Cromer-Mann table against its own sum rule and an outside fit."""

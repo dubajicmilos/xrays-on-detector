@@ -285,11 +285,17 @@ def _element(type_symbol, label):
     return None, None
 
 
-def _wrap(v: float) -> float:
-    w = v - math.floor(v)
-    if w > 1 - 1e-6 or w < 1e-6:
-        w = 0.0
-    return w
+def _distinct_positions(images, tolerance):
+    """Keep one image per position, comparing across periodic cell boundaries."""
+    kept = []
+    for p in images:
+        for q in kept:
+            delta = [abs(a - b) for a, b in zip(p, q)]
+            if sum(min(d, 1 - d) ** 2 for d in delta) < tolerance**2:
+                break
+        else:
+            kept.append(p)
+    return kept
 
 
 def parse_cif(text: str, name: str = "uploaded") -> CifStructure:
@@ -406,6 +412,10 @@ def parse_cif(text: str, name: str = "uploaded") -> CifStructure:
     c_type = col(r"_atom_site_type_symbol$")
     c_label = col(r"_atom_site_label$")
     c_occ = col(r"_atom_site_occupancy$")
+    c_mult = col(r"_atom_site_site_symmetry_multiplicity$")
+    legacy_mult = c_mult < 0
+    if legacy_mult:
+        c_mult = col(r"_atom_site_symmetry_multiplicity$")
     c_b = col(r"_atom_site_b_iso_or_equiv$")
     c_u = col(r"_atom_site_u_iso_or_equiv$")
     if cy < 0 or cz < 0:
@@ -427,6 +437,13 @@ def parse_cif(text: str, name: str = "uploaded") -> CifStructure:
             unknown.add(cellval(r, c_type) or cellval(r, c_label) or "?")
             continue
         occ = _num(cellval(r, c_occ))
+        label = cellval(r, c_label) or el
+        raw_mult = cellval(r, c_mult)
+        multiplicity = _num(raw_mult)
+        if raw_mult not in (None, "?", ".") and (
+            multiplicity is None or not multiplicity.is_integer() or multiplicity < 1
+        ):
+            raise CifError(f"{label} has an invalid site multiplicity: {raw_mult}")
         B = _num(cellval(r, c_b))
         if B is None and c_u >= 0:
             U = _num(cellval(r, c_u))
@@ -436,6 +453,8 @@ def parse_cif(text: str, name: str = "uploaded") -> CifStructure:
             dict(
                 el=el,
                 nuc=nuc,
+                label=label,
+                multiplicity=multiplicity,
                 x=x,
                 y=y,
                 z=z,
@@ -466,34 +485,28 @@ def parse_cif(text: str, name: str = "uploaded") -> CifStructure:
     # copies of that atom can then sit as far as 2.45e-3 apart (the worst pair
     # of operations in 6/mmm; 1.73e-3 in m-3m). At 1e-3 such a site was kept
     # three times over and scattered three times too strongly.
-    TOL = 2.5e-3
-
-    def near(p, q):
-        s2 = 0.0
-        for i in range(3):
-            d = abs(p[i] - q[i])
-            if d > 0.5:
-                d = 1 - d
-            s2 += d * d
-        return s2 < TOL * TOL
-
     atoms: list[Atom] = []
     for s in sites:
-        kept: list = []
-        for op in ops:
-            p = [
-                _wrap(
-                    op[i][0] * s["x"] + op[i][1] * s["y"] + op[i][2] * s["z"] + op[i][3]
+        images = [
+            [(a * s["x"] + b * s["y"] + c * s["z"] + t) % 1 for a, b, c, t in op]
+            for op in ops
+        ]
+        kept = _distinct_positions(images, 2.5e-3)
+        m = s["multiplicity"]
+        if m is not None and len(kept) != m:
+            # A declared split site can have distinct images within the
+            # rounding tolerance. Keep them at their original coordinates.
+            precise = _distinct_positions(images, 1e-12)
+            if len(precise) == m:
+                kept = precise
+            # Older SHELX files can give the site-symmetry order in this
+            # column, e.g. 1 for a general position in P -1.
+            elif not (legacy_mult and len(kept) * m == len(ops)):
+                raise CifError(
+                    f"{s['label']}: site multiplicity {m:g} is inconsistent "
+                    "with the coordinates and symmetry operators"
                 )
-                for i in range(3)
-            ]
-            if any(near(p, q) for q in kept):
-                continue
-            kept.append(p)
-            # Full precision. Rounding to six decimals costs nothing on a
-            # coordinate like 0.25 and 3e-7 on a hexagonal 1/3, which is
-            # enough to move |F|^2 by 1e-5 relative -- invisible on screen,
-            # but a needless disagreement with any other code.
+        for p in kept:
             atoms.append(
                 Atom(
                     element=s["el"],

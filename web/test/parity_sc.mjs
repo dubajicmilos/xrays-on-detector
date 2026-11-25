@@ -14,11 +14,12 @@
  * tolerance and prints the worst deviation, so a regression shows up as a
  * number rather than a pass/fail flip.
  */
+import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { parseCif, setElements } from "../js/cif.js";
+import { CifError, parseCif, setElements } from "../js/cif.js";
 import { setTables } from "../js/scatter.js";
 import * as scatter from "../js/scatter.js";
 import * as display from "../sc/js/display.js";
@@ -310,6 +311,33 @@ for (const [name, doc] of Object.entries(fx.structures))
          `copies at 5, 4, 3 decimals: ${onAxis.join(", ")}`);
   report("CIF split site keeps its three copies",
          Math.abs(copies("O1 O 0.34000 0.66700 0.10000 0.3333") - 3), 0);
+
+  // The same rounded coordinates can describe one special position or three
+  // close split positions. Their declared multiplicity distinguishes them.
+  for (const tag of ["_atom_site_symmetry_multiplicity", "_atom_site_site_symmetry_multiplicity"]) {
+    const header = p3 + tag + "\n";
+    const row = "Br1 Br 0.333 0.667 0.125 0.5 ";
+    for (const value of ["1", "?", "."])
+      assert.equal(parseCif(header + row + value).atoms.length, 1);
+
+    const split = parseCif(header + row + "3").atoms;
+    assert.equal(split.length, 3);
+    for (const [x, y] of [[0.333, 0.666], [0.333, 0.667], [0.334, 0.667]]) {
+      assert.ok(split.some((a) => Math.abs(a.x - x) < 1e-12 && Math.abs(a.y - y) < 1e-12 &&
+                                  a.z === 0.125 && a.occ === 0.5));
+    }
+
+    // Some older files use the legacy tag for the site-symmetry order.
+    // A general P3 site has order 1 and three distinct positions.
+    const general = "Br1 Br 0.13 0.24 0.125 0.5 1";
+    let inconsistent = general;
+    if (tag === "_atom_site_symmetry_multiplicity") {
+      assert.equal(parseCif(header + general).atoms.length, 3);
+      inconsistent = "Br1 Br 0 0 0.125 0.5 2";
+    }
+    assert.throws(() => parseCif(header + inconsistent),
+                  (err) => err instanceof CifError && /multiplicity/i.test(err.message));
+  }
 }
 
 console.log();

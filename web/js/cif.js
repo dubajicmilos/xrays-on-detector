@@ -212,11 +212,22 @@ function element(typeSymbol, label) {
   return null;
 }
 
-const wrap = (v) => {
-  let w = v - Math.floor(v);
-  if (w > 1 - 1e-6 || w < 1e-6) w = 0;
-  return w;
-};
+/** Keep one image per position, comparing across periodic cell boundaries. */
+function distinctPositions(images, tolerance) {
+  const near = (p, q) => {
+    let s2 = 0;
+    for (let i = 0; i < 3; i++) {
+      const d = Math.abs(p[i] - q[i]);
+      s2 += Math.min(d, 1 - d) ** 2;
+    }
+    return s2 < tolerance * tolerance;
+  };
+  const kept = [];
+  for (const p of images) {
+    if (!kept.some((q) => near(p, q))) kept.push(p);
+  }
+  return kept;
+}
 
 /**
  * Parse CIF text into the same shape as the bundled structures.
@@ -331,6 +342,9 @@ export function parseCif(text, name = "uploaded") {
   const cType = col(/_atom_site_type_symbol$/);
   const cLabel = col(/_atom_site_label$/);
   const cOcc = col(/_atom_site_occupancy$/);
+  let cMult = col(/_atom_site_site_symmetry_multiplicity$/);
+  const legacyMult = cMult < 0;
+  if (legacyMult) cMult = col(/_atom_site_symmetry_multiplicity$/);
   const cB = col(/_atom_site_b_iso_or_equiv$/);
   const cU = col(/_atom_site_u_iso_or_equiv$/);
   if (cy < 0 || cz < 0)
@@ -357,6 +371,18 @@ export function parseCif(text, name = "uploaded") {
     }
     const el = sym.element;
     const occ = cOcc >= 0 ? num(r[cOcc]) : null;
+    const label = r[cLabel] || el;
+    const rawMult = r[cMult];
+    const multiplicity = num(rawMult);
+    if (
+      rawMult !== undefined &&
+      rawMult !== "?" &&
+      rawMult !== "." &&
+      (!Number.isInteger(multiplicity) || multiplicity < 1)
+    )
+      throw new CifError(
+        `${label} has an invalid site multiplicity: ${rawMult}`,
+      );
     let B = cB >= 0 ? num(r[cB]) : null;
     if (B === null && cU >= 0) {
       const U = num(r[cU]);
@@ -365,6 +391,8 @@ export function parseCif(text, name = "uploaded") {
     sites.push({
       el,
       nuc: sym.nuclide,
+      label,
+      multiplicity,
       x,
       y,
       z,
@@ -394,31 +422,30 @@ export function parseCif(text, name = "uploaded") {
   // copies of that atom can then sit as far as 2.45e-3 apart (the worst pair
   // of operations in 6/mmm; 1.73e-3 in m-3m). At 1e-3 such a site was kept
   // three times over and scattered three times too strongly.
-  const TOL = 2.5e-3;
-  const near = (p, q) => {
-    let s2 = 0;
-    for (let i = 0; i < 3; i++) {
-      let d = Math.abs(p[i] - q[i]);
-      if (d > 0.5) d = 1 - d;
-      s2 += d * d;
-    }
-    return s2 < TOL * TOL;
-  };
-
   const atoms = [];
   for (const s of sites) {
-    const kept = [];
-    for (const op of ops) {
-      const p = [0, 1, 2].map((i) => {
-        const row = op[i];
-        return wrap(row[0] * s.x + row[1] * s.y + row[2] * s.z + row[3]);
-      });
-      if (kept.some((q) => near(p, q))) continue;
-      kept.push(p);
-      // Full precision. Rounding to six decimals costs nothing on a
-      // coordinate like 0.25 and 3e-7 on a hexagonal 1/3, which is enough to
-      // move |F|^2 by 1e-5 relative -- invisible on screen, but a needless
-      // disagreement with any other code.
+    const images = ops.map((op) =>
+      op.map(([a, b, c, t]) => {
+        const v = a * s.x + b * s.y + c * s.z + t;
+        return v - Math.floor(v);
+      }),
+    );
+    let kept = distinctPositions(images, 2.5e-3);
+    const m = s.multiplicity;
+    if (m !== null && kept.length !== m) {
+      // A declared split site can have distinct images within the
+      // rounding tolerance. Keep them at their original coordinates.
+      const precise = distinctPositions(images, 1e-12);
+      if (precise.length === m) kept = precise;
+      // Older SHELX files can give the site-symmetry order in this
+      // column, e.g. 1 for a general position in P -1.
+      else if (!(legacyMult && kept.length * m === ops.length))
+        throw new CifError(
+          `${s.label}: site multiplicity ${m} is inconsistent ` +
+            "with the coordinates and symmetry operators",
+        );
+    }
+    for (const p of kept) {
       atoms.push({
         element: s.el,
         nuclide: s.nuc,
