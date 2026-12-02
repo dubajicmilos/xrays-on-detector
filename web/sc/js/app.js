@@ -12,6 +12,7 @@
 import { CifError, parseCif, setElements } from "../../js/cif.js";
 import { mountCredit, logCredit } from "../../js/credit.js";
 import { collapsibleSections } from "../../js/panel.js";
+import { wheelZoom } from "../../js/wheel.js";
 import {
   electronWavelength,
   RADIATION_LABEL,
@@ -1162,18 +1163,25 @@ function showZoom() {
  */
 function bindZoom() {
   const canvas = $("pattern");
+  let wheelFrame = 0;
 
   canvas.addEventListener(
     "wheel",
     (e) => {
       if (!result || st.mode === "powder") return;
       e.preventDefault();
-      // Normalise the notch: trackpads report pixels, wheels report lines.
-      const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 400 : 1;
-      const f = Math.exp((-e.deltaY * unit) / 420);
+      const f = wheelZoom(e);
       if (st.mode === "3d" ? view3d.zoomBy(f) : view.zoomAt(e.clientX, e.clientY, f)) {
-        draw();
         showZoom();
+        // One redraw per frame, however many wheel events arrive in it. A
+        // trackpad or a flicked wheel sends a stream of them, and a full
+        // redraw inside each handler kept the page busy redrawing zooms
+        // nobody would see (40 events, 27 redraws, 0.4 s on a large lattice).
+        if (!wheelFrame)
+          wheelFrame = requestAnimationFrame(() => {
+            wheelFrame = 0;
+            draw();
+          });
       }
     },
     { passive: false },

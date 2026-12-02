@@ -16,6 +16,7 @@ import * as THREE from "../lib/three.module.js";
 
 import { detectorMatrix, sampleMatrix } from "./physics.js";
 import { whiteboardTexture } from "./credit.js";
+import { wheelZoom } from "./wheel.js";
 
 const COL = {
   mu: 0xe85d75,
@@ -184,7 +185,8 @@ class Orbit {
 
   _wheel(e) {
     e.preventDefault();
-    this.zoom(e.deltaY > 0 ? 1 / 0.88 : 0.88);
+    // zooming in brings the camera closer, so the distance takes the inverse
+    this.zoom(1 / wheelZoom(e));
   }
 
   orbit(daz, dele) {

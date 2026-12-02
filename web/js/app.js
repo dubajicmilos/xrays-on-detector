@@ -14,6 +14,7 @@ import { CifError, parseCif, setElements } from "./cif.js";
 import { InstrumentScene } from "./scene.js";
 import { CREDIT, logCredit, mountCredit } from "./credit.js";
 import { collapsibleSections } from "./panel.js";
+import { wheelZoom } from "./wheel.js";
 import * as PP from "./pitchphi.js";
 import { PitchPhiDeck } from "./pitchphi-deck.js";
 import { PitchPhiRig } from "./pitchphi-scene.js";
@@ -1741,7 +1742,7 @@ function bindDetectorZoom() {
     "wheel",
     (e) => {
       e.preventDefault();
-      setZoom(e.deltaY > 0 ? 1 / 1.15 : 1.15, e.clientX, e.clientY);
+      setZoom(wheelZoom(e), e.clientX, e.clientY);
     },
     { passive: false },
   );
